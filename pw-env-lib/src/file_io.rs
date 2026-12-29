@@ -1005,7 +1005,8 @@ mod tests {
 
             let error =
                 open_regular_file_nofollow(&link).expect_err("reparse points must be rejected");
-            assert!(format!("{error:#}").contains("reparse point"));
+            // The standard library does not count a symlink as a regular file.
+            assert!(format!("{error:#}").contains("Refusing non-regular file"));
         }
     }
 }
