@@ -431,7 +431,10 @@ fn extract_binary_from_archive(
                 let mut entry = archive
                     .by_index(index)
                     .context("failed to read zip archive entry")?;
-                let entry_name = entry.name().replace('\\', "/");
+                let entry_name = entry
+                    .name()
+                    .context("failed to read zip archive entry name")?
+                    .replace('\\', "/");
                 if archive_entry_is_extractable(&entry_name, entry.is_file(), asset.binary_name) {
                     let mut output = File::create(&extracted_binary_path).with_context(|| {
                         format!("failed to create {}", extracted_binary_path.display())
