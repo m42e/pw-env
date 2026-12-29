@@ -826,6 +826,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn default_op_item_interaction_leaves_duplicates_unresolved() {
+        let selection = DefaultInteraction
+            .select_op_item("API_KEY", &[], Path::new("/project"), None, None)
+            .unwrap();
+        assert_eq!(selection, None);
+    }
+
     #[derive(Default)]
     struct RecordingBackend {
         stores: std::cell::RefCell<Vec<(String, String)>>,

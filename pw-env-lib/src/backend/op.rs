@@ -1673,11 +1673,39 @@ mod tests {
             })
         }
         fn prompt_bitwarden_password(&self) -> Result<String> {
-            unreachable!()
+            bail!("not used by 1Password tests")
         }
         fn start_progress(&self, _: &str) -> Box<dyn super::super::ProgressReporter> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn op_test_interactions_keep_unused_bitwarden_prompts_rejected() {
+        use super::super::ResolutionInteraction;
+
+        let migration = MigrationInteraction { action: 0 };
+        assert!(migration.prompt_bitwarden_password().is_err());
+        let selecting = SelectingInteraction {
+            selection: None,
+            calls: std::cell::Cell::new(0),
+        };
+        assert!(selecting.prompt_bitwarden_password().is_err());
+    }
+
+    #[test]
+    fn item_choice_joins_repeated_metadata_and_omits_missing_metadata() {
+        let item = serde_json::json!({"fields": [
+            {"label": MIGRATED_FROM_FIELD_NAME, "value": "/first"},
+            {"label": MIGRATED_FROM_FIELD_NAME, "value": "/second"},
+            {"label": PROJECT_FIELD_NAME, "value": "service"},
+        ]});
+
+        let choice = OpBackend::item_choice("item-id", &item, "MY_KEY", None);
+
+        assert_eq!(choice.directory.as_deref(), Some("/first, /second"));
+        assert_eq!(choice.project.as_deref(), Some("service"));
+        assert_eq!(choice.repository, None);
     }
 
     #[test]
@@ -1777,7 +1805,7 @@ fi
             Ok(self.selection)
         }
         fn prompt_bitwarden_password(&self) -> Result<String> {
-            unreachable!()
+            bail!("not used by 1Password tests")
         }
         fn start_progress(&self, _: &str) -> Box<dyn super::super::ProgressReporter> {
             unreachable!()
@@ -1864,6 +1892,43 @@ fi
                 }
             });
         }
+    }
+
+    #[test]
+    fn duplicate_items_resolve_by_directory_through_a_symlink() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let [project, other, link] =
+            ["project", "other", "link"].map(|name| temp.path().join(name));
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        // The item was migrated from the symlinked path of the current project.
+        let script = format!(
+            r#"#!/bin/sh
+case "$3 $4" in
+"current --format=json") echo '{{"fields":[{{"label":"migrated_from","value":"{}"}}]}}' ;;
+"other --format=json") echo '{{"fields":[{{"label":"migrated_from","value":"{}"}}]}}' ;;
+*) echo "secret-of-$3" ;;
+esac
+"#,
+            link.display(),
+            other.display()
+        );
+        let items = ["other", "current"].map(|id| serde_json::json!({"id": id, "title": "MY_KEY"}));
+
+        with_mock_op(&script, || {
+            let secret = OpBackend::resolve_by_metadata_from_list(
+                "MY_KEY",
+                &items,
+                Some(&project),
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(secret.unwrap(), "secret-of-current");
+        });
     }
 
     #[test]

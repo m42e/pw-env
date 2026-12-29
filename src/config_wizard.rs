@@ -1423,6 +1423,7 @@ mod tests {
     fn adjust_toggles_boolean_fields_and_cycles_log_level() {
         let mut state = ConfigWizardState::from_config(&Config::default());
 
+        FieldId::Autoload.adjust(&mut state, 1);
         FieldId::SearchParentEnv.adjust(&mut state, 1);
         FieldId::SourceAll.adjust(&mut state, 1);
         FieldId::WarnMissing.adjust(&mut state, 1);
@@ -1431,6 +1432,7 @@ mod tests {
         FieldId::LogLevel.adjust(&mut state, 1);
         FieldId::UpdatesEnabled.adjust(&mut state, 1);
 
+        assert!(!state.autoload);
         assert!(!state.search_parent_env);
         assert!(state.source_all);
         assert!(state.warn_missing);
@@ -1810,6 +1812,16 @@ mod tests {
         let buffer = FieldId::BwOrganization.edit_buffer(&state);
 
         assert_eq!(buffer, "acme");
+    }
+
+    #[test]
+    fn edit_buffer_returns_bitwarden_collection_value() {
+        let mut state = ConfigWizardState::from_config(&Config::default());
+        state.bw_collection = Some("shared".to_string());
+
+        let buffer = FieldId::BwCollection.edit_buffer(&state);
+
+        assert_eq!(buffer, "shared");
     }
 
     #[test]
