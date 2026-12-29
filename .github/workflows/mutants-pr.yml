@@ -19,6 +19,24 @@ on:
 permissions:
   contents: read
 
+# Mutants of cfg(windows) code are never compiled on Linux, so they always look
+# missed there. Keep these four filters in sync with mutants.yml.
+env:
+  # Functions that only exist on Windows.
+  WINDOWS_ONLY_FUNCTIONS_RE: '(replace |in )(windows_mutation_tests::.*|FileProtectionSnapshot::(explicit_dacl|apply_windows_dacl)|windows_dacl|windows_dacl_control_flags|validate_windows_acl_length|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|windows_name_length_bytes|ntstatus_failed|create_windows_private_object|verify_private_windows_dacl)( |$)'
+  # Windows branches of cross-platform functions, recognized by operators that
+  # their Unix branches do not use.
+  WINDOWS_ONLY_BRANCHES_RE: '(replace (&&|\|\|) with .*|delete !) in FileProtectionSnapshot::matches_access_controls$|replace (&|!=) with .* in open_regular_file_nofollow$|replace \| with .* in (create_temporary_file_with_nonce_and_dacl_access|create_private_staging_dir)$| in remove_private_staging_dir$|replace (&&|%) with .* in path_from_identity$|delete match arm 0x5c in escape_path_for_display$'
+  # Windows branches whose mutants read the same as the Unix ones. Update the
+  # line numbers if this code moves.
+  WINDOWS_ONLY_LINES_RE: 'file_io\.rs:(11[2-4]|120):.* in FileProtectionSnapshot::matches_access_controls$|config\.rs:(1428:.* in path_from_identity|1466:.* in escape_path_for_display)$'
+  # These flag masks and decode_hex's high/low nibbles occupy disjoint bits,
+  # making OR -> XOR equivalent.
+  EQUIVALENT_MUTANTS_RE: 'replace \| with \^ in (FileProtectionSnapshot::apply_windows_dacl|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|create_private_staging_dir|decode_hex)$|file_io\.rs:488:21: replace \| with \^ in create_temporary_file_with_nonce_and_dacl_access$'
+  # These cross-platform entry points have Windows-specific regression tests as
+  # well. Leave them in Linux coverage and run them on Windows too.
+  WINDOWS_SHARED_MUTANTS_RE: 'replace (FileProtectionSnapshot::matches_access_controls|open_regular_file_nofollow|atomic_write_file_with_protection_before_publish|create_temporary_file_with_dacl_access|create_temporary_file_with_nonce|create_temporary_file_with_nonce_and_dacl_access|create_private_staging_dir|create_private_staging_file|remove_private_staging_dir|filesystem_root|normalize_path|path_identity_platform|path_identity_matches_platform|path_from_identity|escape_path_for_display|migrate_path_key) -> | in path_identity_matches_platform$'
+
 jobs:
   list-mutants-in-diff:
     name: List Mutations in Diff
@@ -146,21 +164,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The Windows-only branches are run by windows-incremental-mutants.
-          # Keep their exact source ranges out of the Linux run so uncompiled
-          # cfg(windows) mutations are not reported as surviving.
-          WINDOWS_ONLY_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:(10[1-9]|11[0-8]|1[2-9][0-9]|2[0-3][0-9]|240|25[1-5]|26[5-9]|27[0-4]|79[7-9]|8[01][0-9]|82[0-3]|48[3-9]):|pw-env-lib/src/backend/gpg\.rs:(14[6-9]|15[0-9]|16[0-7]|18[5-9]|19[0-9]|20[0-3]|22[7-9]|2[3-9][0-9]|3[0-9][0-9]|4[0-2][0-9]|43[0-9]|45[1-9]|46[0-5]|479|48[0-9]|49[0-9]|50[0-1]|27(1[0-9]|2[0-9]|3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-3])):|pw-env-lib/src/config\.rs:(1420|145[7-8]):)'
-
-          # These cross-platform entry points have Windows-specific regression
-          # tests as well. Leave them in Linux coverage and run them on Windows too.
-          WINDOWS_SHARED_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:(92|244|326|426|438|447):|pw-env-lib/src/backend/gpg\.rs:(170|442|478):|pw-env-lib/src/config\.rs:(104|1321|1379|1399|1403|1434|1469):)'
-
-          # These flag masks and decode_hex's high/low nibbles occupy disjoint
-          # bits, making OR -> XOR equivalent. Exclude only these exact sites.
-          EQUIVALENT_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:138:43: replace \| with \^ in FileProtectionSnapshot::apply_windows_dacl|pw-env-lib/src/file_io\.rs:488:21: replace \| with \^ in create_temporary_file_with_nonce_and_dacl_access|pw-env-lib/src/backend/gpg\.rs:(149:9|155:9|161:9|200:33): replace \| with \^|pw-env-lib/src/config\.rs:1373:30: replace \| with \^ in decode_hex)'
-
+          # The Windows-only mutants are run by windows-incremental-mutants.
           cargo mutants --workspace --test-tool nextest --no-shuffle -vV --baseline=skip --in-diff git.diff \
-            --exclude-re "$WINDOWS_ONLY_MUTANTS_RE|$EQUIVALENT_MUTANTS_RE" \
+            --exclude-re "$WINDOWS_ONLY_FUNCTIONS_RE" \
+            --exclude-re "$WINDOWS_ONLY_BRANCHES_RE" \
+            --exclude-re "$WINDOWS_ONLY_LINES_RE" \
+            --exclude-re "$EQUIVALENT_MUTANTS_RE" \
             --minimum-test-timeout 60 --timeout 90 \
             --cargo-test-arg=--profile=mutants \
             --shard ${{ matrix.shard }}/4
@@ -239,22 +248,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Run cfg(windows) code only on Windows. The line ranges distinguish
-          # duplicate cfg(unix)/cfg(windows) staging helpers; update them if
-          # those declarations move.
-          WINDOWS_ONLY_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:(10[1-9]|11[0-8]|1[2-9][0-9]|2[0-3][0-9]|240|25[1-5]|26[5-9]|27[0-4]|79[7-9]|8[01][0-9]|82[0-3]|48[3-9]):|pw-env-lib/src/backend/gpg\.rs:(14[6-9]|15[0-9]|16[0-7]|18[5-9]|19[0-9]|20[0-3]|22[7-9]|2[3-9][0-9]|3[0-9][0-9]|4[0-2][0-9]|43[0-9]|45[1-9]|46[0-5]|479|48[0-9]|49[0-9]|50[0-1]|27(1[0-9]|2[0-9]|3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-3])):|pw-env-lib/src/config\.rs:(1420|145[7-8]):)'
-
-          WINDOWS_SHARED_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:(92|244|326|426|438|447):|pw-env-lib/src/backend/gpg\.rs:(170|442|478):|pw-env-lib/src/config\.rs:(104|1321|1379|1399|1403|1434|1469):)'
-
-          # These flag masks and decode_hex's high/low nibbles occupy disjoint
-          # bits, making OR -> XOR equivalent. Exclude only these exact sites.
-          EQUIVALENT_MUTANTS_RE='(pw-env-lib/src/file_io\.rs:138:43: replace \| with \^ in FileProtectionSnapshot::apply_windows_dacl|pw-env-lib/src/file_io\.rs:488:21: replace \| with \^ in create_temporary_file_with_nonce_and_dacl_access|pw-env-lib/src/backend/gpg\.rs:(149:9|155:9|161:9|200:33): replace \| with \^|pw-env-lib/src/config\.rs:1373:30: replace \| with \^ in decode_hex)'
-
           cargo mutants --package pw-env-lib --test-tool nextest \
             --file pw-env-lib/src/file_io.rs \
             --file pw-env-lib/src/backend/gpg.rs \
             --file pw-env-lib/src/config.rs \
-            --re "$WINDOWS_ONLY_MUTANTS_RE|$WINDOWS_SHARED_MUTANTS_RE" \
+            --re "$WINDOWS_ONLY_FUNCTIONS_RE" \
+            --re "$WINDOWS_ONLY_BRANCHES_RE" \
+            --re "$WINDOWS_ONLY_LINES_RE" \
+            --re "$WINDOWS_SHARED_MUTANTS_RE" \
             --exclude-re "$EQUIVALENT_MUTANTS_RE" \
             --no-shuffle -vV --baseline=skip --in-diff git.diff \
             --minimum-test-timeout 60 --timeout 90 \
