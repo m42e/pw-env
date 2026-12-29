@@ -460,6 +460,28 @@ mod tests {
     }
 
     #[test]
+    fn forced_hooks_clear_the_shell_start_marker() {
+        for (shell, cleanup) in [
+            ("bash", "\nunset PW_ENV_SHELL_START\n"),
+            ("zsh", "\nunset PW_ENV_SHELL_START\n"),
+            ("fish", "\nset -e PW_ENV_SHELL_START\n"),
+            (
+                "powershell",
+                "\nRemove-Item Env:PW_ENV_SHELL_START -ErrorAction SilentlyContinue\n",
+            ),
+        ] {
+            assert!(
+                generate_hook_with_force(shell, true).ends_with(cleanup),
+                "{shell} must clear the marker once its forced hook is installed"
+            );
+            assert!(
+                !generate_hook(shell).contains("PW_ENV_SHELL_START"),
+                "{shell} must not touch the marker without a forced hook"
+            );
+        }
+    }
+
+    #[test]
     fn test_unsupported_shell() {
         let hook = generate_hook("cmd");
         assert!(hook.contains("Unsupported shell"));

@@ -4410,4 +4410,15 @@ backend = "op"
             "symlinked .pw-env.toml should be rejected"
         );
     }
+
+    #[test]
+    fn autoload_is_enabled_unless_configured_otherwise() {
+        assert!(Config::default().defaults.autoload);
+
+        let omitted: Config = toml::from_str("[defaults]\nbackend = \"op\"\n").unwrap();
+        assert!(omitted.defaults.autoload);
+
+        let disabled: Config = toml::from_str("[defaults]\nautoload = false\n").unwrap();
+        assert!(!disabled.defaults.autoload);
+    }
 }

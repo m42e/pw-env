@@ -2470,6 +2470,33 @@ exit 1
     }
 
     #[test]
+    fn ensure_item_in_scope_requires_matching_folder() {
+        let scope = BwScope {
+            folder_id: Some("folder-1".to_string()),
+            ..BwScope::default()
+        };
+
+        for item in [
+            serde_json::json!({"folderId": "folder-2"}),
+            serde_json::json!({"folderId": null}),
+        ] {
+            let error = BwBackend::ensure_item_in_scope(&item, "shared", &scope)
+                .expect_err("an item outside the requested folder must be rejected");
+            assert_eq!(
+                error.to_string(),
+                "Bitwarden item 'shared' is not in the requested folder"
+            );
+        }
+
+        BwBackend::ensure_item_in_scope(
+            &serde_json::json!({"folderId": "folder-1"}),
+            "shared",
+            &scope,
+        )
+        .expect("an item in the requested folder must be accepted");
+    }
+
+    #[test]
     fn ensure_item_in_scope_requires_matching_organization_and_collection() {
         let scope = BwScope {
             organization_id: Some("org-1".to_string()),

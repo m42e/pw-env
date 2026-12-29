@@ -1494,3 +1494,110 @@ fn hook_outputs_empty_for_dir_without_env_file() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.is_empty(), "expected empty output, got: {stdout}");
 }
+
+// ── autoload switches shared by `init` and `hook` ──
+
+/// Run `pw-env` in a command-scoped project, whose hook output needs no backend.
+fn run_with_autoload_settings(
+    autoload: bool,
+    shell_start: Option<&str>,
+    flags: &[&str],
+    subcommand: &str,
+) -> String {
+    let workspace = TempDir::new().unwrap();
+    let project_dir = workspace.path().join("project");
+    let xdg_config_home = workspace.path().join("xdg");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::create_dir_all(xdg_config_home.join("pw-env")).unwrap();
+    std::fs::write(project_dir.join(".env"), "API_KEY=\n").unwrap();
+    write_config(
+        &xdg_config_home,
+        &format!(
+            "[defaults]\nautoload = {autoload}\n[[projects]]\npath = {:?}\ncommands = [\"cargo\"]\n",
+            project_dir.to_string_lossy()
+        ),
+    );
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pw-env"));
+    command.args(flags).arg(subcommand);
+    match subcommand {
+        "init" => command.arg("bash"),
+        _ => command.arg(&project_dir),
+    };
+    command
+        .env("HOME", workspace.path())
+        .env("XDG_CONFIG_HOME", &xdg_config_home)
+        .env("XDG_STATE_HOME", workspace.path().join("state"))
+        .env_remove("PW_ENV_SHELL_START");
+    if let Some(shell_start) = shell_start {
+        command.env("PW_ENV_SHELL_START", shell_start);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{subcommand} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Each setting that disables autoloading, on its own.
+const AUTOLOAD_DISABLED: [(bool, Option<&str>, &[&str]); 3] = [
+    (false, None, &[]),
+    (true, Some("0"), &[]),
+    (true, None, &["--no-autoload"]),
+];
+
+/// Each setting that forces autoloading, on its own and against a disabled default.
+const AUTOLOAD_FORCED: [(bool, Option<&str>, &[&str]); 2] = [
+    (false, Some("1"), &[]),
+    (false, None, &["--force-autoload"]),
+];
+
+const FORCED_HOOK: &str = "pw-env --force-autoload hook";
+
+#[test]
+fn init_prints_an_unforced_hook_by_default() {
+    let stdout = run_with_autoload_settings(true, None, &[], "init");
+    assert!(stdout.contains("pw-env hook"), "{stdout}");
+    assert!(!stdout.contains(FORCED_HOOK), "{stdout}");
+}
+
+#[test]
+fn init_prints_nothing_when_autoload_is_disabled() {
+    for (autoload, shell_start, flags) in AUTOLOAD_DISABLED {
+        let stdout = run_with_autoload_settings(autoload, shell_start, flags, "init");
+        assert_eq!(stdout, "", "{autoload} {shell_start:?} {flags:?}");
+    }
+}
+
+#[test]
+fn init_prints_a_forced_hook_when_autoload_is_forced() {
+    for (autoload, shell_start, flags) in AUTOLOAD_FORCED {
+        let stdout = run_with_autoload_settings(autoload, shell_start, flags, "init");
+        assert!(
+            stdout.contains(FORCED_HOOK),
+            "{autoload} {shell_start:?} {flags:?}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn hook_prints_nothing_when_autoload_is_disabled() {
+    for (autoload, shell_start, flags) in AUTOLOAD_DISABLED {
+        let stdout = run_with_autoload_settings(autoload, shell_start, flags, "hook");
+        assert_eq!(stdout, "", "{autoload} {shell_start:?} {flags:?}");
+    }
+}
+
+#[test]
+fn hook_loads_the_project_when_autoload_is_enabled_or_forced() {
+    let enabled: (bool, Option<&str>, &[&str]) = (true, None, &[]);
+    for (autoload, shell_start, flags) in AUTOLOAD_FORCED.into_iter().chain([enabled]) {
+        let stdout = run_with_autoload_settings(autoload, shell_start, flags, "hook");
+        assert!(
+            stdout.contains("__pw_env_define_command_wrapper cargo\n"),
+            "{autoload} {shell_start:?} {flags:?}: {stdout}"
+        );
+    }
+}

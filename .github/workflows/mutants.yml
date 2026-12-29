@@ -8,6 +8,21 @@ on:
 permissions:
   contents: read
 
+# Mutants of cfg(windows) code are never compiled on Linux, so they always look
+# missed there. Keep these four filters in sync with mutants-pr.yml.
+env:
+  # Functions that only exist on Windows.
+  WINDOWS_ONLY_FUNCTIONS_RE: '(replace |in )(windows_mutation_tests::.*|FileProtectionSnapshot::(explicit_dacl|apply_windows_dacl)|windows_dacl|windows_dacl_control_flags|validate_windows_acl_length|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|windows_name_length_bytes|ntstatus_failed|create_windows_private_object|verify_private_windows_dacl)( |$)'
+  # Windows branches of cross-platform functions, recognized by operators that
+  # their Unix branches do not use.
+  WINDOWS_ONLY_BRANCHES_RE: '(replace (&&|\|\|) with .*|delete !) in FileProtectionSnapshot::matches_access_controls$|replace (&|!=) with .* in open_regular_file_nofollow$|replace \| with .* in (create_temporary_file_with_nonce_and_dacl_access|create_private_staging_dir)$| in remove_private_staging_dir$|replace (&&|%) with .* in path_from_identity$|delete match arm 0x5c in escape_path_for_display$'
+  # Windows branches whose mutants read the same as the Unix ones. Update the
+  # line numbers if this code moves.
+  WINDOWS_ONLY_LINES_RE: 'file_io\.rs:(11[2-4]|120):.* in FileProtectionSnapshot::matches_access_controls$|config\.rs:(1428:.* in path_from_identity|1466:.* in escape_path_for_display)$'
+  # These flag masks and decode_hex's high/low nibbles occupy disjoint bits,
+  # making OR -> XOR equivalent.
+  EQUIVALENT_MUTANTS_RE: 'replace \| with \^ in (FileProtectionSnapshot::apply_windows_dacl|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|create_private_staging_dir|decode_hex)$|file_io\.rs:488:21: replace \| with \^ in create_temporary_file_with_nonce_and_dacl_access$'
+
 jobs:
   mutants:
     name: Mutation Testing (Shard ${{ matrix.shard }}/8)
@@ -36,7 +51,12 @@ jobs:
         # Exit codes 1 (usage error) and 4 (build failed) → real failures
         run: |
           set +e
-          cargo mutants --workspace --no-shuffle -vV --baseline=skip --shard ${{ matrix.shard }}/8
+          cargo mutants --workspace --no-shuffle -vV --baseline=skip \
+            --exclude-re "$WINDOWS_ONLY_FUNCTIONS_RE" \
+            --exclude-re "$WINDOWS_ONLY_BRANCHES_RE" \
+            --exclude-re "$WINDOWS_ONLY_LINES_RE" \
+            --exclude-re "$EQUIVALENT_MUTANTS_RE" \
+            --shard ${{ matrix.shard }}/8
           exit_code=$?
           if [[ $exit_code -eq 0 || $exit_code -eq 2 || $exit_code -eq 3 ]]; then
             exit 0

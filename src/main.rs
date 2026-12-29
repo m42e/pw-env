@@ -52,6 +52,15 @@ impl CliResolutionInteraction {
     }
 }
 
+/// Selection prompts read from stdin and draw on stderr, so both must be terminals.
+fn can_prompt() -> bool {
+    both_terminals(io::stdin().is_terminal(), io::stderr().is_terminal())
+}
+
+fn both_terminals(input_is_terminal: bool, output_is_terminal: bool) -> bool {
+    input_is_terminal && output_is_terminal
+}
+
 fn op_item_label(choice: &backend::OpItemChoice) -> String {
     let mut label = format!(
         "{} | vault: {} | directory: {} | repository: {} | project: {}",
@@ -74,7 +83,7 @@ impl backend::ResolutionInteraction for CliResolutionInteraction {
         choices: &[backend::OpMigrationItem],
     ) -> Result<backend::OpMigrationChoice> {
         use backend::OpMigrationChoice;
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !can_prompt() {
             return Ok(OpMigrationChoice::Skip);
         }
         let _progress_suspension = progress::suspend_progress_output();
@@ -129,7 +138,7 @@ impl backend::ResolutionInteraction for CliResolutionInteraction {
         repository: Option<&str>,
         project: Option<&str>,
     ) -> Result<Option<usize>> {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !can_prompt() {
             return Ok(None);
         }
         let _progress_suspension = progress::suspend_progress_output();
@@ -156,7 +165,7 @@ impl backend::ResolutionInteraction for CliResolutionInteraction {
         previous_recipients: &[String],
         new_recipients: &[String],
     ) -> Result<bool> {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !can_prompt() {
             return Ok(false);
         }
         let _progress_suspension = progress::suspend_progress_output();
@@ -1115,7 +1124,7 @@ fn run_shell(
     interaction: &dyn backend::ResolutionInteraction,
     no_autoload: bool,
 ) -> Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !both_terminals(io::stdin().is_terminal(), io::stdout().is_terminal()) {
         anyhow::bail!("pw-env shell requires an interactive terminal");
     }
 
@@ -1198,7 +1207,9 @@ fn run_shell(
     }
 }
 
+// Mutation runs happen on Linux, where this variant is never compiled.
 #[cfg(windows)]
+#[mutants::skip]
 fn default_windows_shell() -> Option<PathBuf> {
     if std::env::var_os("PSModulePath").is_some() {
         return Some(PathBuf::from("pwsh.exe"));
@@ -1732,27 +1743,10 @@ fn handle_cache(command: CacheCommands) -> Result<()> {
                 }
             }
 
-            match (secret_cache_result.cleared_index_file, secret_cache_path) {
-                (true, Some(path)) => {
-                    eprintln!("Cleared resolved-secret cache index: {}", path.display())
-                }
-                (false, Some(path)) if secret_cache_result.keyring_delete_failures > 0 => {
-                    eprintln!(
-                        "Retained resolved-secret cache index for retry: {}",
-                        path.display()
-                    )
-                }
-                (false, Some(path)) => {
-                    eprintln!("No resolved-secret cache index found at {}", path.display())
-                }
-                (true, None) => eprintln!("Cleared resolved-secret cache index"),
-                (false, None) if secret_cache_result.keyring_delete_failures > 0 => {
-                    eprintln!("Retained resolved-secret cache index for retry")
-                }
-                (false, None) => {
-                    eprintln!("No resolved-secret cache location is available on this system")
-                }
-            }
+            eprintln!(
+                "{}",
+                cache_index_status_message(&secret_cache_result, secret_cache_path.as_deref())
+            );
 
             if let Some(message) = keyring_clear_status_message(&secret_cache_result) {
                 eprintln!("{message}.");
@@ -1809,6 +1803,31 @@ fn handle_commands(dir: Option<PathBuf>, command: CommandCommands) -> Result<()>
             println!("Wrote project config: {}", config_path.display());
             migrate::print_command_scope_instructions(&config_path);
             Ok(())
+        }
+    }
+}
+
+fn cache_index_status_message(
+    result: &cache::ClearSecretCacheResult,
+    path: Option<&Path>,
+) -> String {
+    match (result.cleared_index_file, path) {
+        (true, Some(path)) => {
+            format!("Cleared resolved-secret cache index: {}", path.display())
+        }
+        (false, Some(path)) if result.keyring_delete_failures > 0 => format!(
+            "Retained resolved-secret cache index for retry: {}",
+            path.display()
+        ),
+        (false, Some(path)) => {
+            format!("No resolved-secret cache index found at {}", path.display())
+        }
+        (true, None) => "Cleared resolved-secret cache index".to_string(),
+        (false, None) if result.keyring_delete_failures > 0 => {
+            "Retained resolved-secret cache index for retry".to_string()
+        }
+        (false, None) => {
+            "No resolved-secret cache location is available on this system".to_string()
         }
     }
 }
@@ -2940,6 +2959,75 @@ mod tests {
             result.contains("+1 more"),
             "expected '+1 more' in: {result}"
         );
+    }
+
+    #[test]
+    fn both_terminals_requires_input_and_output() {
+        assert!(both_terminals(true, true));
+        assert!(!both_terminals(true, false));
+        assert!(!both_terminals(false, true));
+        assert!(!both_terminals(false, false));
+    }
+
+    #[test]
+    fn cache_index_status_message_covers_every_outcome() {
+        let path = Path::new("cache-index.json");
+        for (cleared_index_file, keyring_delete_failures, path, expected) in [
+            (
+                true,
+                0,
+                Some(path),
+                "Cleared resolved-secret cache index: cache-index.json",
+            ),
+            (
+                false,
+                0,
+                Some(path),
+                "No resolved-secret cache index found at cache-index.json",
+            ),
+            (
+                false,
+                1,
+                Some(path),
+                "Retained resolved-secret cache index for retry: cache-index.json",
+            ),
+            (
+                false,
+                2,
+                Some(path),
+                "Retained resolved-secret cache index for retry: cache-index.json",
+            ),
+            (true, 0, None, "Cleared resolved-secret cache index"),
+            (
+                false,
+                0,
+                None,
+                "No resolved-secret cache location is available on this system",
+            ),
+            (
+                false,
+                1,
+                None,
+                "Retained resolved-secret cache index for retry",
+            ),
+            (
+                false,
+                2,
+                None,
+                "Retained resolved-secret cache index for retry",
+            ),
+        ] {
+            let result = cache::ClearSecretCacheResult {
+                cleared_index_file,
+                keyring_delete_failures,
+                ..Default::default()
+            };
+            assert_eq!(
+                cache_index_status_message(&result, path),
+                expected,
+                "cleared={cleared_index_file}, failures={keyring_delete_failures}, path={path:?}"
+            );
+        }
     }
 
     #[test]
