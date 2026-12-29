@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "pw-env"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "anyhow",
  "clap",
@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "pw-env-lib"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "anyhow",
  "cap-std",
