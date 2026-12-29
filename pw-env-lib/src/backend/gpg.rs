@@ -2796,6 +2796,8 @@ mod windows_mutation_tests {
         drop(second_reader);
         drop(file);
 
+        // Only an empty staging directory can be removed.
+        stage.remove_file("ciphertext").unwrap();
         remove_private_staging_dir(stage).unwrap();
         assert!(parent.open_dir("stage").is_err());
     }
@@ -2818,11 +2820,6 @@ mod windows_mutation_tests {
             (
                 "deny-ace",
                 windows_sys::core::w!("D:P(D;;FA;;;OW)"),
-                PROTECTED_DACL_INFO,
-            ),
-            (
-                "unexpected-flags",
-                windows_sys::core::w!("D:P(A;OI;FA;;;OW)"),
                 PROTECTED_DACL_INFO,
             ),
             (
@@ -2851,8 +2848,26 @@ mod windows_mutation_tests {
                 verify_private_windows_dacl(file.as_raw_handle(), 0).is_err(),
                 "DACL case {name} should be rejected"
             );
-            drop(file);
-            remove_private_staging_dir(stage).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_mutation_dacl_verifier_rejects_unexpected_inheritance_flags() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let parent = Dir::open_ambient_dir(temp_dir.path(), cap_std::ambient_authority()).unwrap();
+        // Windows drops inheritance flags from file DACLs, so compare the flags
+        // of a private file and a private directory with each other's.
+        let stage = create_private_staging_dir(&parent, Path::new("stage"), 0).unwrap();
+        let file = create_private_staging_file(&stage).unwrap();
+
+        for error in [
+            verify_private_windows_dacl(file.as_raw_handle(), 3).unwrap_err(),
+            verify_private_windows_dacl(stage.as_raw_handle(), 0).unwrap_err(),
+        ] {
+            assert_eq!(
+                error.to_string(),
+                "GPG staging object DACL grants unexpected access"
+            );
         }
     }
 

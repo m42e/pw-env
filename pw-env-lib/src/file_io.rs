@@ -689,7 +689,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn migration_rewrite_preserves_explicit_dacl_under_broader_parent_acl() {
+    fn windows_migration_rewrite_preserves_explicit_dacl_under_broader_parent_acl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         fs::write(&path, "KEEP=unmigrated-secret\nAPI_KEY=migrated-secret\n").unwrap();
@@ -747,7 +747,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn migration_rewrite_accepts_an_ordinary_inherited_dacl() {
+    fn windows_migration_rewrite_accepts_an_ordinary_inherited_dacl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         let original = b"KEEP=unmigrated-secret\nAPI_KEY=migrated-secret\n";
@@ -798,7 +798,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn add_append_preserves_private_dacl_under_broader_parent_acl() {
+    fn windows_add_append_preserves_private_dacl_under_broader_parent_acl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         fs::write(&path, "EXISTING_KEY=\n").unwrap();
