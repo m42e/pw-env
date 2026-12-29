@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 # Mutants of cfg(windows) code are never compiled on Linux, so they always look
-# missed there. Keep these four filters in sync with mutants-pr.yml.
+# missed there. Keep these five filters in sync with mutants-pr.yml.
 env:
   # Functions that only exist on Windows.
   WINDOWS_ONLY_FUNCTIONS_RE: '(replace |in )(windows_mutation_tests::.*|FileProtectionSnapshot::(explicit_dacl|apply_windows_dacl)|windows_dacl|windows_dacl_control_flags|validate_windows_acl_length|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|windows_name_length_bytes|ntstatus_failed|create_windows_private_object|verify_private_windows_dacl)( |$)'
@@ -22,6 +22,9 @@ env:
   # These flag masks and decode_hex's high/low nibbles occupy disjoint bits,
   # making OR -> XOR equivalent.
   EQUIVALENT_MUTANTS_RE: 'replace \| with \^ in (FileProtectionSnapshot::apply_windows_dacl|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|create_private_staging_dir|decode_hex)$|file_io\.rs:488:21: replace \| with \^ in create_temporary_file_with_nonce_and_dacl_access$'
+  # These cross-platform entry points have Windows-specific regression tests as
+  # well. Leave them in Linux coverage and run them on Windows too.
+  WINDOWS_SHARED_MUTANTS_RE: 'replace (FileProtectionSnapshot::matches_access_controls|open_regular_file_nofollow|atomic_write_file_with_protection_before_publish|create_temporary_file_with_dacl_access|create_temporary_file_with_nonce|create_temporary_file_with_nonce_and_dacl_access|create_private_staging_dir|create_private_staging_file|remove_private_staging_dir|filesystem_root|normalize_path|path_identity_platform|path_identity_matches_platform|path_from_identity|escape_path_for_display|migrate_path_key) -> | in path_identity_matches_platform$'
 
 jobs:
   mutants:
@@ -70,10 +73,66 @@ jobs:
           name: mutants-results-shard-${{ matrix.shard }}
           path: mutants.out/
 
+  windows-mutants:
+    name: Windows Mutation Testing (Shard ${{ matrix.shard }}/4)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # pin: v6.0.2
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # pin: v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # pin: v2.9.1
+
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --locked
+
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --locked
+
+      - name: Run Windows-only mutation tests
+        shell: bash
+        # Same exit codes as in the Linux job.
+        run: |
+          set +e
+          # Keep the baseline: a test that always fails on Windows would make every
+          # mutant look caught.
+          cargo mutants --package pw-env-lib --test-tool nextest \
+            --file pw-env-lib/src/file_io.rs \
+            --file pw-env-lib/src/backend/gpg.rs \
+            --file pw-env-lib/src/config.rs \
+            --re "$WINDOWS_ONLY_FUNCTIONS_RE" \
+            --re "$WINDOWS_ONLY_BRANCHES_RE" \
+            --re "$WINDOWS_ONLY_LINES_RE" \
+            --re "$WINDOWS_SHARED_MUTANTS_RE" \
+            --exclude-re "$EQUIVALENT_MUTANTS_RE" \
+            --no-shuffle -vV \
+            --minimum-test-timeout 60 --timeout 90 \
+            --cargo-test-arg=--profile=mutants \
+            --cargo-test-arg windows_ \
+            --shard ${{ matrix.shard }}/4
+          exit_code=$?
+          if [[ $exit_code -eq 0 || $exit_code -eq 2 || $exit_code -eq 3 ]]; then
+            exit 0
+          fi
+          exit "$exit_code"
+
+      - name: Upload mutants results
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: mutants-results-shard-windows-${{ matrix.shard }}
+          path: mutants.out/
+
   aggregate-mutants-results:
     name: Aggregate Mutation Artifacts
     runs-on: ubuntu-latest
-    needs: mutants
+    needs: [mutants, windows-mutants]
     if: always()
     steps:
       - name: Download shard artifacts
@@ -106,7 +165,7 @@ jobs:
             } >> "$summary_file"
           else
             for missed_file in "${missed_files[@]}"; do
-              shard_label=$(echo "$missed_file" | sed -E 's#.*(mutants-results-shard-[0-9]+).*#\1#')
+              shard_label=$(echo "$missed_file" | sed -E 's#.*(mutants-results-shard-(windows-)?[0-9]+).*#\1#')
 
               {
                 echo "## ${shard_label}"

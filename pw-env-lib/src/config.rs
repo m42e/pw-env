@@ -2564,22 +2564,28 @@ backend = "op"
         );
     }
 
+    /// An absolute path on the current platform. On Windows, `/tmp` has no drive
+    /// and is therefore relative.
+    fn absolute_path(relative: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }).join(relative)
+    }
+
     #[test]
     fn base_dir_from_env_prefers_explicit_env_value() {
         let path = base_dir_from_env(
-            Some(PathBuf::from("/tmp/xdg-state")),
-            Some(PathBuf::from("/tmp/home")),
+            Some(absolute_path("tmp/xdg-state")),
+            Some(absolute_path("tmp/home")),
             &[".local", "state"],
         );
 
-        assert_eq!(path, PathBuf::from("/tmp/xdg-state"));
+        assert_eq!(path, absolute_path("tmp/xdg-state"));
     }
 
     #[test]
     fn base_dir_from_env_uses_home_with_fallback_components() {
-        let path = base_dir_from_env(None, Some(PathBuf::from("/tmp/home")), &[".config"]);
+        let path = base_dir_from_env(None, Some(absolute_path("tmp/home")), &[".config"]);
 
-        assert_eq!(path, PathBuf::from("/tmp/home/.config"));
+        assert_eq!(path, absolute_path("tmp/home/.config"));
     }
 
     #[test]
@@ -2587,11 +2593,11 @@ backend = "op"
         for override_path in [PathBuf::new(), PathBuf::from(".pw-env-state")] {
             let path = base_dir_from_env(
                 Some(override_path),
-                Some(PathBuf::from("/tmp/home")),
+                Some(absolute_path("tmp/home")),
                 &[".local", "state"],
             );
 
-            assert_eq!(path, PathBuf::from("/tmp/home/.local/state"));
+            assert_eq!(path, absolute_path("tmp/home/.local/state"));
             assert!(path.is_absolute());
         }
     }
@@ -3143,7 +3149,7 @@ backend = "op"
         fs::write(
             config_home.join("pw-env").join("config.toml"),
             format!(
-                "[defaults]\nbackend = \"bw\"\n\n[[projects]]\npath = \"{}\"\nbackend = \"op\"\nsource_all = true\ncommands = [\"git\"]\n",
+                "[defaults]\nbackend = \"bw\"\n\n[[projects]]\npath = '{}'\nbackend = \"op\"\nsource_all = true\ncommands = [\"git\"]\n",
                 project_dir.display()
             ),
         )

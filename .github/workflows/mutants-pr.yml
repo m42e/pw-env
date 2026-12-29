@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 # Mutants of cfg(windows) code are never compiled on Linux, so they always look
-# missed there. Keep these four filters in sync with mutants.yml.
+# missed there. Keep these five filters in sync with mutants.yml.
 env:
   # Functions that only exist on Windows.
   WINDOWS_ONLY_FUNCTIONS_RE: '(replace |in )(windows_mutation_tests::.*|FileProtectionSnapshot::(explicit_dacl|apply_windows_dacl)|windows_dacl|windows_dacl_control_flags|validate_windows_acl_length|windows_directory_create_options|windows_file_create_options|windows_file_share_mode|windows_name_length_bytes|ntstatus_failed|create_windows_private_object|verify_private_windows_dacl)( |$)'
@@ -248,6 +248,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Keep the baseline: a test that always fails on Windows would make every
+          # mutant look caught.
           cargo mutants --package pw-env-lib --test-tool nextest \
             --file pw-env-lib/src/file_io.rs \
             --file pw-env-lib/src/backend/gpg.rs \
@@ -257,7 +259,7 @@ jobs:
             --re "$WINDOWS_ONLY_LINES_RE" \
             --re "$WINDOWS_SHARED_MUTANTS_RE" \
             --exclude-re "$EQUIVALENT_MUTANTS_RE" \
-            --no-shuffle -vV --baseline=skip --in-diff git.diff \
+            --no-shuffle -vV --in-diff git.diff \
             --minimum-test-timeout 60 --timeout 90 \
             --cargo-test-arg=--profile=mutants \
             --cargo-test-arg windows_ \

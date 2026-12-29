@@ -2137,9 +2137,12 @@ mod tests {
 
     #[test]
     fn invalidate_session_clears_cached_value() {
-        *super::SESSION.lock().unwrap() = Some("session-token".to_string());
-        BwBackend::invalidate_session();
-        assert!(super::SESSION.lock().unwrap().is_none());
+        // Other tests set the shared session while they hold the mock's lock.
+        with_mock_bw("#!/bin/sh\nexit 1\n", || {
+            *super::SESSION.lock().unwrap() = Some("session-token".to_string());
+            BwBackend::invalidate_session();
+            assert!(super::SESSION.lock().unwrap().is_none());
+        });
     }
 
     #[test]

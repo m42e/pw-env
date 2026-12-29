@@ -689,7 +689,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn migration_rewrite_preserves_explicit_dacl_under_broader_parent_acl() {
+    fn windows_migration_rewrite_preserves_explicit_dacl_under_broader_parent_acl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         fs::write(&path, "KEEP=unmigrated-secret\nAPI_KEY=migrated-secret\n").unwrap();
@@ -747,7 +747,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn migration_rewrite_accepts_an_ordinary_inherited_dacl() {
+    fn windows_migration_rewrite_accepts_an_ordinary_inherited_dacl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         let original = b"KEEP=unmigrated-secret\nAPI_KEY=migrated-secret\n";
@@ -798,7 +798,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn add_append_preserves_private_dacl_under_broader_parent_acl() {
+    fn windows_add_append_preserves_private_dacl_under_broader_parent_acl() {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join(".env");
         fs::write(&path, "EXISTING_KEY=\n").unwrap();
@@ -994,6 +994,27 @@ mod tests {
         }
 
         #[test]
+        fn windows_mutation_tests_explicit_dacl_rejects_a_missing_entry() {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join(".env");
+            let contents = b"KEY=value\n";
+            fs::write(&path, contents).unwrap();
+            let file = open_regular_file_nofollow(&path).unwrap();
+            let mut protection = FileProtectionSnapshot::capture(&file, contents).unwrap();
+
+            // An ACL header (revision 2, 8 bytes long) that claims one entry but
+            // ends right after itself. The second word is only spare room.
+            let header = u64::from_le_bytes([2, 0, 8, 0, 1, 0, 0, 0]);
+            protection.dacl = vec![header, 0];
+            protection.dacl_len = 8;
+
+            let error = protection
+                .explicit_dacl()
+                .expect_err("an ACL without its entry must be rejected");
+            assert!(format!("{error:#}").contains("Failed to inspect"));
+        }
+
+        #[test]
         fn windows_mutation_tests_reparse_points_are_not_opened_as_regular_files() {
             use std::os::windows::fs::symlink_file;
 
@@ -1005,7 +1026,8 @@ mod tests {
 
             let error =
                 open_regular_file_nofollow(&link).expect_err("reparse points must be rejected");
-            assert!(format!("{error:#}").contains("reparse point"));
+            // The standard library does not count a symlink as a regular file.
+            assert!(format!("{error:#}").contains("Refusing non-regular file"));
         }
     }
 }
