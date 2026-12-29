@@ -38,9 +38,17 @@ fn create_mock_op() -> TempDir {
 
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("op");
+    // Like the real CLI, read the item JSON from stdin. Exiting without reading it
+    // can close the pipe before pw-env has written, which fails the store.
     fs::write(
         &path,
-        "#!/bin/sh\nif [ \"$2\" = list ]; then echo '[]'; else echo super_secret_value_that_is_long_enough; fi\nexit 0\n",
+        r#"#!/bin/sh
+case "$2" in
+list) echo '[]' ;;
+create) cat >/dev/null ;;
+*) echo super_secret_value_that_is_long_enough ;;
+esac
+"#,
     )
     .unwrap();
     let mut permissions = fs::metadata(&path).unwrap().permissions();
@@ -275,7 +283,10 @@ fn migrate_restricted_scope_prints_approval_and_wrapper_instructions() {
     let (output, status) = run_migrate_in_pty(temp_dir.path(), op_dir.path(), "\ry\rcargo npm\r");
 
     assert!(status.success(), "interactive migration failed: {output}");
-    assert!(output.contains("Configured migrated secrets for these commands only: cargo, npm"));
+    assert!(
+        output.contains("Configured migrated secrets for these commands only: cargo, npm"),
+        "command scope was not configured: {output}"
+    );
     assert!(output.contains("Approve it with: pw-env approvals approve"));
     assert!(output.contains("Then enable the shell wrappers once with one of these:"));
 }
