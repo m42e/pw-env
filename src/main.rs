@@ -1745,10 +1745,7 @@ fn handle_cache(command: CacheCommands) -> Result<()> {
 
             eprintln!(
                 "{}",
-                secret_cache_index_status_message(
-                    &secret_cache_result,
-                    secret_cache_path.as_deref()
-                )
+                cache_index_status_message(&secret_cache_result, secret_cache_path.as_deref())
             );
 
             if let Some(message) = keyring_clear_status_message(&secret_cache_result) {
@@ -1810,7 +1807,7 @@ fn handle_commands(dir: Option<PathBuf>, command: CommandCommands) -> Result<()>
     }
 }
 
-fn secret_cache_index_status_message(
+fn cache_index_status_message(
     result: &cache::ClearSecretCacheResult,
     path: Option<&Path>,
 ) -> String {
@@ -2973,7 +2970,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_cache_index_status_message_covers_every_outcome() {
+    fn cache_index_status_message_covers_every_outcome() {
         let path = Path::new("cache-index.json");
         for (cleared_index_file, keyring_delete_failures, path, expected) in [
             (
@@ -3026,7 +3023,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                secret_cache_index_status_message(&result, path),
+                cache_index_status_message(&result, path),
                 expected,
                 "cleared={cleared_index_file}, failures={keyring_delete_failures}, path={path:?}"
             );
