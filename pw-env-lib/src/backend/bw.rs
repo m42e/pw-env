@@ -9,7 +9,8 @@ use tracing::{debug, info, trace, warn};
 
 use super::{
     Backend, CREATED_WITH_FIELD_NAME, MIGRATED_FROM_FIELD_NAME, PROJECT_FIELD_NAME,
-    REPOSITORY_FIELD_NAME, ResolutionInteraction, ResolveContext, StoreContext,
+    REPOSITORY_FIELD_NAME, ResolutionInteraction, ResolveContext, SecretNotFound, StoreContext,
+    error_like,
 };
 
 /// Cached BW_SESSION key. `None` means not yet determined.
@@ -946,7 +947,7 @@ impl BwBackend {
             return Ok(notes.to_string());
         }
 
-        bail!("Field '{field_name}' not found in Bitwarden item");
+        Err(SecretNotFound(format!("Field '{field_name}' not found in Bitwarden item")).into())
     }
 
     fn item_matches_custom_field(
@@ -1164,7 +1165,9 @@ impl BwBackend {
                     .collect();
                 debug!(key, ?names, "No exact match among search results");
             }
-            bail!("No Bitwarden items found with name '{key}'");
+            return Err(
+                SecretNotFound(format!("No Bitwarden items found with name '{key}'")).into(),
+            );
         }
 
         if matching.len() == 1 {
@@ -1355,10 +1358,8 @@ impl BwBackend {
 
         // --- Handle bw:// references: group by item name, one fetch per unique item ---
         if !ref_entries.is_empty() {
-            let mut reference_item_cache: HashMap<
-                (BwScope, String),
-                std::result::Result<serde_json::Value, String>,
-            > = HashMap::new();
+            let mut reference_item_cache: HashMap<(BwScope, String), Result<serde_json::Value>> =
+                HashMap::new();
 
             for (env_key, ref_str) in &ref_entries {
                 if let Some((reference_folder, item_name, field_name)) =
@@ -1381,12 +1382,11 @@ impl BwBackend {
                                             ctx.project.as_deref(),
                                             ctx.interaction,
                                         )
-                                        .map_err(|error| error.to_string())
                                     });
 
                                 match cached_item.as_ref() {
                                     Ok(item) => Self::extract_field_from_value(item, field_name),
-                                    Err(error) => Err(anyhow::anyhow!(error.clone())),
+                                    Err(error) => Err(error_like(error, error.to_string())),
                                 }
                             }
                             Err(error) => Err(error),
@@ -1438,8 +1438,10 @@ impl BwBackend {
                     }
                     Err(error) => {
                         for key in &key_entries {
-                            results
-                                .insert(key.to_string(), Err(anyhow::anyhow!(error.to_string())));
+                            results.insert(
+                                key.to_string(),
+                                Err(error_like(&error, error.to_string())),
+                            );
                         }
                     }
                 }

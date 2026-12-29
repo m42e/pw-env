@@ -63,6 +63,19 @@ struct SecretCacheIndexEntry {
     cached_at_unix_secs: u64,
     #[serde(default)]
     pending_deletion: bool,
+    /// The backend had no such entry. These records have no keyring credential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    missing: bool,
+}
+
+/// Outcome of a cache lookup. Deliberately not `Debug`, since it can hold a secret.
+pub enum CacheLookup {
+    /// The cached secret value.
+    Found(String),
+    /// The backend recently reported that this entry does not exist.
+    Missing,
+    /// Nothing usable is cached; ask the backend.
+    Miss,
 }
 
 pub struct SecretValueCache {
@@ -101,28 +114,40 @@ impl SecretValueCache {
         }
     }
 
-    pub fn get(&mut self, key: &SecretCacheKey) -> Option<String> {
+    /// Look up a cached value or a cached "does not exist" answer.
+    pub fn lookup(&mut self, key: &SecretCacheKey) -> CacheLookup {
         if !self.enabled {
-            return None;
+            return CacheLookup::Miss;
         }
 
         let _index_lock = match lock_secret_cache_index() {
             Ok(lock) => lock,
             Err(error) => {
                 warn!("Failed to lock resolved-secret cache index: {error}");
-                return None;
+                return CacheLookup::Miss;
             }
         };
         self.index = match SecretCacheIndex::load() {
             Ok(index) => index,
             Err(error) => {
                 warn!("Failed to reload resolved-secret cache index: {error}");
-                return None;
+                return CacheLookup::Miss;
             }
         };
 
         let fingerprint = key.fingerprint();
-        let entry = self.index.entries.get(&fingerprint).cloned()?;
+        let Some(entry) = self.index.entries.get(&fingerprint).cloned() else {
+            return CacheLookup::Miss;
+        };
+
+        if entry.missing {
+            if !self.is_expired(entry.cached_at_unix_secs) {
+                return CacheLookup::Missing;
+            }
+            self.index.entries.remove(&fingerprint);
+            self.save_index();
+            return CacheLookup::Miss;
+        }
 
         if entry.pending_deletion {
             match delete_secret(&fingerprint) {
@@ -132,7 +157,7 @@ impl SecretValueCache {
                 }
                 Err(KeyringAccess::Unavailable) => {}
             }
-            return None;
+            return CacheLookup::Miss;
         }
 
         if self.is_expired(entry.cached_at_unix_secs) {
@@ -147,7 +172,7 @@ impl SecretValueCache {
                     "Failed to persist expired cache deletion for {}: {error}",
                     key.entry_key
                 );
-                return None;
+                return CacheLookup::Miss;
             }
             match delete_secret(&fingerprint) {
                 Ok(_) => {
@@ -161,17 +186,25 @@ impl SecretValueCache {
                     );
                 }
             }
-            return None;
+            return CacheLookup::Miss;
         }
 
         match get_secret(&fingerprint) {
-            Ok(Some(value)) => Some(value),
+            Ok(Some(value)) => CacheLookup::Found(value),
             Ok(None) => {
                 self.index.entries.remove(&fingerprint);
                 self.save_index();
-                None
+                CacheLookup::Miss
             }
-            Err(KeyringAccess::Unavailable) => None,
+            Err(KeyringAccess::Unavailable) => CacheLookup::Miss,
+        }
+    }
+
+    /// Return the cached secret value, if there is one.
+    pub fn get(&mut self, key: &SecretCacheKey) -> Option<String> {
+        match self.lookup(key) {
+            CacheLookup::Found(value) => Some(value),
+            CacheLookup::Missing | CacheLookup::Miss => None,
         }
     }
 
@@ -210,6 +243,7 @@ impl SecretValueCache {
             SecretCacheIndexEntry {
                 cached_at_unix_secs: now_unix_secs(),
                 pending_deletion: true,
+                missing: false,
             },
         );
         if let Err(error) = self.index.save() {
@@ -232,6 +266,52 @@ impl SecretValueCache {
                 self.save_index();
             }
         }
+    }
+
+    /// Remember that the backend has no such entry.
+    ///
+    /// Only the index is written, so this also works without an OS keyring.
+    pub fn set_missing(&mut self, key: &SecretCacheKey) {
+        if !self.enabled {
+            return;
+        }
+
+        let _index_lock = match lock_secret_cache_index() {
+            Ok(lock) => lock,
+            Err(error) => {
+                warn!("Failed to lock resolved-secret cache index: {error}");
+                return;
+            }
+        };
+        self.index = match SecretCacheIndex::load() {
+            Ok(index) => index,
+            Err(error) => {
+                warn!("Failed to reload resolved-secret cache index: {error}");
+                return;
+            }
+        };
+
+        let fingerprint = key.fingerprint();
+        // An entry with a value still tracks a keyring credential. Replacing it
+        // would leave that credential behind with nothing left to delete it.
+        if self
+            .index
+            .entries
+            .get(&fingerprint)
+            .is_some_and(|entry| !entry.missing)
+        {
+            return;
+        }
+
+        self.index.entries.insert(
+            fingerprint,
+            SecretCacheIndexEntry {
+                cached_at_unix_secs: now_unix_secs(),
+                pending_deletion: false,
+                missing: true,
+            },
+        );
+        self.save_index();
     }
 
     fn is_expired(&self, cached_at_unix_secs: u64) -> bool {
@@ -343,11 +423,32 @@ pub fn secret_cache_index_path() -> Option<PathBuf> {
     SecretCacheIndex::path()
 }
 
+/// Forget every cached "does not exist" answer, keeping cached values.
+///
+/// Call this after storing a secret, so that an entry which was missing before
+/// is looked up again.
+pub fn clear_missing_entries() -> Result<()> {
+    if !SecretCacheIndex::path().is_some_and(|path| path.exists()) {
+        return Ok(());
+    }
+
+    let _index_lock = lock_secret_cache_index()?;
+    let mut index = SecretCacheIndex::load()?;
+    let count = index.entries.len();
+    index.entries.retain(|_, entry| !entry.missing);
+    if index.entries.len() != count {
+        index.save()?;
+    }
+    Ok(())
+}
+
 pub fn clear_secret_cache() -> Result<ClearSecretCacheResult> {
     let _index_lock = lock_secret_cache_index()?;
     let mut result = ClearSecretCacheResult::default();
     let path = SecretCacheIndex::path();
     let mut index = SecretCacheIndex::load()?;
+    // Missing entries have no keyring credential to delete.
+    index.entries.retain(|_, entry| !entry.missing);
 
     if !index.entries.is_empty() {
         for entry in index.entries.values_mut() {
@@ -727,6 +828,7 @@ mod tests {
             SecretCacheIndexEntry {
                 cached_at_unix_secs: 0,
                 pending_deletion: false,
+                missing: false,
             },
         );
         index.save().unwrap();
@@ -767,6 +869,7 @@ mod tests {
             SecretCacheIndexEntry {
                 cached_at_unix_secs: 0,
                 pending_deletion: false,
+                missing: false,
             },
         );
         index.save().unwrap();
@@ -886,6 +989,93 @@ mod tests {
 
         reset_test_keyring();
         set_test_secret_cache_index_path(None);
+    }
+
+    /// Run `test` with an isolated index and an available test keyring.
+    fn with_test_cache(test: impl FnOnce(&mut SecretValueCache)) {
+        let _lock = keyring_test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        set_test_secret_cache_index_path(Some(temp_dir.path().join(SECRET_CACHE_FILE_NAME)));
+        set_test_keyring_available(true);
+
+        test(&mut SecretValueCache::load(&CacheConfig::default()));
+
+        reset_test_keyring();
+        set_test_secret_cache_index_path(None);
+    }
+
+    #[test]
+    fn missing_entry_is_remembered_without_a_keyring() {
+        with_test_cache(|cache| {
+            set_test_keyring_available(false);
+            let key = sample_key();
+            assert!(matches!(cache.lookup(&key), CacheLookup::Miss));
+            cache.set_missing(&key);
+
+            let mut reloaded = SecretValueCache::load(&CacheConfig::default());
+            assert!(matches!(reloaded.lookup(&key), CacheLookup::Missing));
+            assert!(reloaded.get(&key).is_none());
+
+            let result = clear_secret_cache().unwrap();
+            assert!(result.cleared_index_file);
+            assert_eq!(result.keyring_delete_failures, 0);
+            assert!(matches!(cache.lookup(&key), CacheLookup::Miss));
+        });
+    }
+
+    #[test]
+    fn missing_entry_expires() {
+        with_test_cache(|cache| {
+            let key = sample_key();
+            cache.set_missing(&key);
+            cache.ttl_secs = 0;
+
+            assert!(matches!(cache.lookup(&key), CacheLookup::Miss));
+            assert!(SecretCacheIndex::load().unwrap().entries.is_empty());
+        });
+    }
+
+    #[test]
+    fn missing_entry_is_replaced_by_a_value_but_not_the_reverse() {
+        with_test_cache(|cache| {
+            let key = sample_key();
+            cache.set_missing(&key);
+            cache.set(&key, "secret-value");
+            assert_eq!(cache.get(&key).as_deref(), Some("secret-value"));
+
+            cache.set_missing(&key);
+            assert_eq!(cache.get(&key).as_deref(), Some("secret-value"));
+        });
+    }
+
+    #[test]
+    fn disabled_cache_does_not_remember_missing_entries() {
+        with_test_cache(|_| {
+            let mut disabled = SecretValueCache::load(&CacheConfig {
+                enabled: false,
+                ..CacheConfig::default()
+            });
+            disabled.set_missing(&sample_key());
+            assert!(SecretCacheIndex::load().unwrap().entries.is_empty());
+        });
+    }
+
+    #[test]
+    fn clear_missing_entries_keeps_values() {
+        with_test_cache(|cache| {
+            let found = sample_key();
+            let mut missing = sample_key();
+            missing.entry_key = "MISSING".to_string();
+            cache.set(&found, "secret-value");
+            cache.set_missing(&missing);
+
+            clear_missing_entries().unwrap();
+
+            assert_eq!(cache.get(&found).as_deref(), Some("secret-value"));
+            assert!(matches!(cache.lookup(&missing), CacheLookup::Miss));
+        });
     }
 
     #[test]

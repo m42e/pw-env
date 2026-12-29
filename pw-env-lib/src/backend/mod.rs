@@ -24,6 +24,32 @@ pub const REPOSITORY_FIELD_NAME: &str = "repository";
 pub static MOCK_PATH_MUTEX: std::sync::LazyLock<std::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
 
+/// The backend answered the lookup and has no matching item or field.
+///
+/// Only this error may be cached as a missing entry. Failures that say nothing
+/// about the entry, such as a dismissed approval prompt, a locked vault, or a
+/// network problem, must use a different error so the next lookup tries again.
+#[derive(Debug)]
+pub(crate) struct SecretNotFound(pub(crate) String);
+
+impl std::fmt::Display for SecretNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SecretNotFound {}
+
+/// Build an error with `message` that is still a [`SecretNotFound`] if `source` is one.
+/// Batch lookups use this to report one failure for several keys.
+pub(crate) fn error_like(source: &anyhow::Error, message: String) -> anyhow::Error {
+    if source.is::<SecretNotFound>() {
+        SecretNotFound(message).into()
+    } else {
+        anyhow::Error::msg(message)
+    }
+}
+
 /// Context passed to backend operations for resolving secrets.
 pub struct ResolveContext<'a> {
     pub dir: &'a Path,

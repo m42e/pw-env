@@ -6,7 +6,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     Backend, CREATED_WITH_FIELD_NAME, MIGRATED_FROM_FIELD_NAME, PROJECT_FIELD_NAME,
-    REPOSITORY_FIELD_NAME, ResolveContext, StoreContext,
+    REPOSITORY_FIELD_NAME, ResolveContext, SecretNotFound, StoreContext, error_like,
 };
 
 pub struct OpBackend;
@@ -71,6 +71,20 @@ impl OpBackend {
     fn is_multiple_items_error(error: &anyhow::Error) -> bool {
         let message = error.to_string().to_lowercase();
         message.contains("more than 1 item") || message.contains("more than one item")
+    }
+
+    /// Whether `op` reported that the vault, item, or field does not exist, as
+    /// opposed to failing to look it up (for example a dismissed approval prompt).
+    fn is_not_found_error(stderr: &str) -> bool {
+        [
+            "isn't an item",
+            "isn't a field in the",
+            "isn't a vault in this account",
+            "does not have a field",
+            "could not find item ",
+        ]
+        .iter()
+        .any(|message| stderr.contains(message))
     }
 
     #[cfg(test)]
@@ -192,7 +206,11 @@ impl OpBackend {
         )?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("op command failed: {stderr}");
+            let message = format!("op command failed: {stderr}");
+            if Self::is_not_found_error(&stderr) {
+                return Err(SecretNotFound(message).into());
+            }
+            bail!(message);
         }
         let stdout = String::from_utf8(output.stdout).context("op output was not valid UTF-8")?;
         Ok(stdout.trim().to_string())
@@ -275,7 +293,9 @@ impl OpBackend {
             })
             .and_then(|field| field.get("value").and_then(|value| value.as_str()))
             .map(str::to_owned)
-            .ok_or_else(|| anyhow::anyhow!("Field '{field_name}' not found in 1Password item"))
+            .ok_or_else(|| {
+                SecretNotFound(format!("Field '{field_name}' not found in 1Password item")).into()
+            })
     }
 
     fn list_items(vault: Option<&str>, account: Option<&str>) -> Result<Vec<serde_json::Value>> {
@@ -353,7 +373,9 @@ impl OpBackend {
             .collect();
 
         if matching.is_empty() {
-            bail!("No 1Password items found with title '{key}'");
+            return Err(
+                SecretNotFound(format!("No 1Password items found with title '{key}'")).into(),
+            );
         }
 
         if matching.len() == 1 {
@@ -547,12 +569,12 @@ impl OpBackend {
                     }
                 }
                 Err(error) => {
-                    let error = error.to_string();
                     for key in keys {
                         results.insert(
                             (*key).to_string(),
-                            Err(anyhow::anyhow!(
-                                "Failed to fetch 1Password item '{item}': {error}"
+                            Err(error_like(
+                                &error,
+                                format!("Failed to fetch 1Password item '{item}': {error}"),
                             )),
                         );
                     }
@@ -564,11 +586,13 @@ impl OpBackend {
         let items = match Self::list_items(vault, account) {
             Ok(items) => items,
             Err(error) => {
-                let error = error.to_string();
                 for key in keys {
                     results.insert(
                         (*key).to_string(),
-                        Err(anyhow::anyhow!("Failed to list 1Password items: {error}")),
+                        Err(error_like(
+                            &error,
+                            format!("Failed to list 1Password items: {error}"),
+                        )),
                     );
                 }
                 return results;
@@ -582,9 +606,7 @@ impl OpBackend {
                 .collect();
 
             let result = if matching.is_empty() {
-                Err(anyhow::anyhow!(
-                    "No 1Password items found with title '{key}'"
-                ))
+                Err(SecretNotFound(format!("No 1Password items found with title '{key}'")).into())
             } else if matching.len() == 1 {
                 let item_id = matching[0]
                     .get("id")

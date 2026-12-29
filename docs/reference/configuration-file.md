@@ -172,7 +172,8 @@ the managed lookup if that lookup fails.
 
 When `[defaults.cache]` or `[cache]` is enabled, pw-env stores resolved secret values in the OS keyring when that
 secure store is available. If the keyring is unavailable, pw-env keeps resolving from the backend normally and simply
-skips secret-value caching for that run.
+skips secret-value caching for that run. Entries that the backend reports as nonexistent are remembered for the same
+`ttl_hours`; run `pw-env cache clear` after adding such an entry directly in your password manager.
 
 When `fallback_example_env` is `true` and no `.env` file is found in the project directory (or its
 parents when `search_parent_env` is enabled), pw-env falls back to `.env.example` instead.

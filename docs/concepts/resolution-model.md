@@ -25,7 +25,7 @@ migration.
 5. Send cache misses for `op://...` references to 1Password.
 6. Send cache misses for `bw://...` references to Bitwarden.
 7. Send cache misses for empty values to the configured default backend.
-8. Write successful backend results back to the cache.
+8. Write successful backend results back to the cache, and remember entries that the backend says do not exist.
 9. Export only the keys that resolved successfully.
 
 ## Resolved-secret cache
@@ -36,6 +36,14 @@ OS keyring when that secure store is available. The default cache lifetime is 4 
 Cache lookups are scoped to the `.env` entry and the effective lookup context, including the selected backend and the
 backend settings that influence how the secret is resolved. Changing the entry or its effective backend settings causes
 pw-env to miss the old cache entry and fetch a fresh value.
+
+pw-env also remembers when a backend reports that an entry does not exist, for the same lifetime. This avoids another
+unlock or approval prompt each time you enter a directory with an unresolvable key. Lookups that fail for another
+reason, such as a dismissed approval prompt or a network error, are not remembered and are retried next time. Only a
+hash of the lookup is stored for a missing entry, in the cache index file rather than the keyring.
+
+`pw-env add` and `pw-env migrate` forget the remembered missing entries. If you add a missing entry directly in your
+password manager, run `pw-env cache clear` to have pw-env look for it again before the cache expires.
 
 If the OS keyring is unavailable, pw-env logs that caching is disabled for the current run and continues resolving
 secrets directly from the backend.

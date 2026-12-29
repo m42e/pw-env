@@ -2,9 +2,10 @@ use anyhow::{Context, Result, bail};
 use dialoguer::Password;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::backend::{self, ResolutionInteraction, ResolveContext, StoreContext};
+use crate::cache;
 use crate::config::Config;
 use crate::env_file::{self, EntryKind};
 use crate::output;
@@ -61,6 +62,9 @@ pub fn add_entry_with_interaction(
     backend
         .store_with_interaction(key, &value, &store_ctx, interaction)
         .with_context(|| format!("Failed to store '{key}' in {}", backend.name()))?;
+    if let Err(error) = cache::clear_missing_entries() {
+        warn!("Failed to forget cached missing entries: {error}");
+    }
 
     if !backend.has(key, &resolve_ctx).with_context(|| {
         format!(
