@@ -1015,6 +1015,7 @@ fn emit_missing_entries_warning(
         "pw-env: warning: could not resolve the following entries: {}",
         missing.join(", ")
     );
+    eprintln!("If you have just added them, run `pw-env cache clear` and try again.");
 
     missing.len()
 }

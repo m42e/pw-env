@@ -5,8 +5,8 @@ use std::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::backend::bw::BwBackend;
-use crate::backend::{self, ResolutionInteraction, ResolveContext};
-use crate::cache::{SecretCacheKey, SecretValueCache};
+use crate::backend::{self, ResolutionInteraction, ResolveContext, SecretNotFound};
+use crate::cache::{CacheLookup, SecretCacheKey, SecretValueCache};
 use crate::config::Config;
 use crate::env_file::{EntryKind, EnvEntry, EnvFile};
 
@@ -387,6 +387,46 @@ fn build_secret_cache_key(
     }
 }
 
+/// Answer an entry from the cache, returning whether the backend can be skipped.
+fn resolve_from_cache<'a>(
+    secret_cache: &mut SecretValueCache,
+    cache_key: &SecretCacheKey,
+    entry: &'a EnvEntry,
+    backend_name: &str,
+    resolved: &mut BTreeMap<String, String>,
+    cached_missing: &mut BTreeSet<&'a str>,
+) -> bool {
+    match secret_cache.lookup(cache_key) {
+        CacheLookup::Found(value) => {
+            debug!("Resolved {} via cached {backend_name} value", entry.key);
+            resolved.insert(entry.key.clone(), value);
+            true
+        }
+        CacheLookup::Missing => {
+            info!(
+                "Skipped {}: an earlier {backend_name} lookup found no such entry",
+                entry.key
+            );
+            cached_missing.insert(&entry.key);
+            true
+        }
+        CacheLookup::Miss => false,
+    }
+}
+
+/// Cache a failed lookup only if the backend confirmed that the entry does not exist.
+fn cache_if_not_found(
+    secret_cache: &mut SecretValueCache,
+    cache_key: Option<&SecretCacheKey>,
+    error: &anyhow::Error,
+) {
+    if let Some(cache_key) = cache_key
+        && error.is::<SecretNotFound>()
+    {
+        secret_cache.set_missing(cache_key);
+    }
+}
+
 fn build_env_lookup_context<'a>(
     env_file: &'a EnvFile,
     config: &'a Config,
@@ -484,6 +524,7 @@ fn resolve_env_file_with_options(
     debug!("Detected project name: {:?}", project);
 
     let mut secret_cache = SecretValueCache::load(config.effective_cache(lookup_dir));
+    let mut cached_missing: BTreeSet<&str> = BTreeSet::new();
 
     let default_backend_name = config.effective_backend(lookup_dir);
     info!(
@@ -511,9 +552,14 @@ fn resolve_env_file_with_options(
         let backend = backend::create_backend("op")?;
         for entry in &op_entries {
             let cache_key = build_secret_cache_key(env_file.path(), entry, "op", &ctx);
-            if let Some(value) = secret_cache.get(&cache_key) {
-                debug!("Resolved {} via cached 1Password value", entry.key);
-                resolved.insert(entry.key.clone(), value);
+            if resolve_from_cache(
+                &mut secret_cache,
+                &cache_key,
+                entry,
+                "1Password",
+                &mut resolved,
+                &mut cached_missing,
+            ) {
                 continue;
             }
 
@@ -535,6 +581,7 @@ fn resolve_env_file_with_options(
                     resolved.insert(entry.key.clone(), value);
                 }
                 Err(e) => {
+                    cache_if_not_found(&mut secret_cache, Some(&cache_key), &e);
                     warn!("Failed to resolve {} via 1Password: {e}", entry.key);
                 }
             }
@@ -557,9 +604,14 @@ fn resolve_env_file_with_options(
         for entry in &bw_entries {
             if bw_cache_enabled {
                 let cache_key = build_secret_cache_key(env_file.path(), entry, "bw", &ctx);
-                if let Some(value) = secret_cache.get(&cache_key) {
-                    debug!("Resolved {} via cached Bitwarden value", entry.key);
-                    resolved.insert(entry.key.clone(), value);
+                if resolve_from_cache(
+                    &mut secret_cache,
+                    &cache_key,
+                    entry,
+                    "Bitwarden",
+                    &mut resolved,
+                    &mut cached_missing,
+                ) {
                     continue;
                 }
                 bw_cache_keys.insert(entry.key.clone(), cache_key);
@@ -612,6 +664,7 @@ fn resolve_env_file_with_options(
                         resolved.insert(entry.key.clone(), value.clone());
                     }
                     Some(Err(e)) => {
+                        cache_if_not_found(&mut secret_cache, bw_cache_keys.get(&entry.key), e);
                         warn!("Failed to resolve {} via Bitwarden: {e}", entry.key);
                     }
                     None => {
@@ -639,9 +692,14 @@ fn resolve_env_file_with_options(
 
         for entry in &default_entries {
             let cache_key = build_secret_cache_key(env_file.path(), entry, "op", &ctx);
-            if let Some(value) = secret_cache.get(&cache_key) {
-                debug!("Resolved {} via cached 1Password value", entry.key);
-                resolved.insert(entry.key.clone(), value);
+            if resolve_from_cache(
+                &mut secret_cache,
+                &cache_key,
+                entry,
+                "1Password",
+                &mut resolved,
+                &mut cached_missing,
+            ) {
                 continue;
             }
 
@@ -676,6 +734,7 @@ fn resolve_env_file_with_options(
                         if error.is::<backend::op::AmbiguousItems>() {
                             anyhow::bail!("{error}");
                         }
+                        cache_if_not_found(&mut secret_cache, op_cache_keys.get(&entry.key), error);
                         warn!("Failed to resolve {} via 1Password: {error}", entry.key);
                     }
                     None => {
@@ -698,9 +757,14 @@ fn resolve_env_file_with_options(
 
             for entry in &default_entries {
                 let cache_key = build_secret_cache_key(env_file.path(), entry, "gpg", &ctx);
-                if let Some(value) = secret_cache.get(&cache_key) {
-                    debug!("Resolved {} via cached GPG value", entry.key);
-                    resolved.insert(entry.key.clone(), value);
+                if resolve_from_cache(
+                    &mut secret_cache,
+                    &cache_key,
+                    entry,
+                    "GPG",
+                    &mut resolved,
+                    &mut cached_missing,
+                ) {
                     continue;
                 }
 
@@ -728,6 +792,9 @@ fn resolve_env_file_with_options(
                                 );
                                 resolved.insert(entry.key.clone(), value.clone());
                             } else {
+                                if let Some(cache_key) = gpg_cache_keys.get(&entry.key) {
+                                    secret_cache.set_missing(cache_key);
+                                }
                                 warn!("Key '{}' not found in GPG encrypted file", entry.key);
                             }
                         }
@@ -744,9 +811,14 @@ fn resolve_env_file_with_options(
             for entry in &default_entries {
                 let cache_key =
                     build_secret_cache_key(env_file.path(), entry, default_backend_name, &ctx);
-                if let Some(value) = secret_cache.get(&cache_key) {
-                    debug!("Resolved {} via cached {} value", entry.key, backend.name());
-                    resolved.insert(entry.key.clone(), value);
+                if resolve_from_cache(
+                    &mut secret_cache,
+                    &cache_key,
+                    entry,
+                    backend.name(),
+                    &mut resolved,
+                    &mut cached_missing,
+                ) {
                     continue;
                 }
 
@@ -767,6 +839,7 @@ fn resolve_env_file_with_options(
                         if e.is::<backend::op::AmbiguousItems>() {
                             return Err(e);
                         }
+                        cache_if_not_found(&mut secret_cache, Some(&cache_key), &e);
                         warn!(
                             "Failed to resolve {} via {}: {e}",
                             entry.key,
@@ -807,8 +880,13 @@ fn resolve_env_file_with_options(
             .map(|entry| entry.key.as_str())
             .collect::<Vec<_>>();
         if !missing.is_empty() {
+            let hint = if missing.iter().any(|key| cached_missing.contains(key)) {
+                " (using a cached lookup; if you have added them since, run `pw-env cache clear`)"
+            } else {
+                ""
+            };
             anyhow::bail!(
-                "failed to resolve required environment entries: {}",
+                "failed to resolve required environment entries: {}{hint}",
                 missing.join(", ")
             );
         }
@@ -2391,6 +2469,131 @@ branch "broken"]
             Some("op-cache-secret")
         );
         assert_eq!(log.lines().count(), 1, "expected exactly one op invocation");
+    }
+
+    /// Resolve `env` twice (allowing missing entries) against a mock `op`, running
+    /// `between` in between, and return both results and the `op` calls made.
+    #[cfg(unix)]
+    fn resolve_op_twice(
+        env: &str,
+        op_body: &str,
+        between: impl FnOnce(),
+    ) -> ([BTreeMap<String, String>; 2], Vec<String>, String) {
+        let _lock = crate::cache::keyring_test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let temp = tempfile::TempDir::new().unwrap();
+        let env_path = temp.path().join(".env");
+        let call_log = temp.path().join("op-calls.log");
+        fs::write(&env_path, env).unwrap();
+        let op_script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\n{op_body}\n",
+            call_log.display()
+        );
+        let env_file = crate::env_file::EnvFile::parse(&env_path).unwrap();
+        let config = Config {
+            defaults: crate::config::Defaults::default(),
+            log: crate::config::LogConfig::default(),
+            updates: crate::config::UpdateConfig::default(),
+            projects: vec![],
+        };
+
+        crate::cache::set_test_secret_cache_index_path(Some(
+            temp.path()
+                .join("pw-env")
+                .join("resolved-secret-cache.json"),
+        ));
+        crate::cache::set_test_keyring_available(true);
+
+        let (results, strict_error) =
+            with_approval_and_mock_binaries(Some(&op_script), None, None, &env_path, || {
+                let resolve = || {
+                    resolve_env_file_allow_missing(&env_file, &config, temp.path(), None).unwrap()
+                };
+                let first = resolve();
+                between();
+                let second = resolve();
+                let calls = fs::read_to_string(&call_log).unwrap();
+                let strict_error = resolve_env_file(&env_file, &config, temp.path())
+                    .map(|_| String::new())
+                    .unwrap_or_else(|error| error.to_string());
+                (([first, second], calls), strict_error)
+            });
+
+        crate::cache::reset_test_keyring();
+        crate::cache::set_test_secret_cache_index_path(None);
+
+        let (results, calls) = results;
+        (
+            results,
+            calls.lines().map(ToOwned::to_owned).collect(),
+            strict_error,
+        )
+    }
+
+    #[cfg(unix)]
+    const OP_WITH_ONLY_API_KEY: &str = r#"case "$2" in
+list) echo '[{"id":"id-1","title":"API_KEY"}]' ;;
+get) echo 'api-secret' ;;
+esac"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_env_file_caches_missing_op_entries() {
+        let (results, calls, strict_error) =
+            resolve_op_twice("API_KEY=\nMISSING=\n", OP_WITH_ONLY_API_KEY, || {});
+
+        for result in results {
+            assert_eq!(
+                result.get("API_KEY").map(String::as_str),
+                Some("api-secret")
+            );
+            assert!(!result.contains_key("MISSING"));
+        }
+        assert_eq!(calls.len(), 2, "one list and one get, got {calls:?}");
+        assert!(strict_error.contains("MISSING"), "{strict_error}");
+        assert!(
+            strict_error.contains("pw-env cache clear"),
+            "{strict_error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_env_file_asks_op_again_after_missing_entries_are_cleared() {
+        let (_, calls, _) = resolve_op_twice("API_KEY=\nMISSING=\n", OP_WITH_ONLY_API_KEY, || {
+            crate::cache::clear_missing_entries().unwrap();
+        });
+
+        let lists = calls.iter().filter(|call| call.starts_with("item list"));
+        assert_eq!(lists.count(), 2);
+        let gets = calls.iter().filter(|call| call.starts_with("item get"));
+        assert_eq!(gets.count(), 1, "the cached value must be kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_env_file_caches_missing_op_references() {
+        let (_, calls, _) = resolve_op_twice(
+            "API_KEY=op://Work/item/field\n",
+            r#"echo "[ERROR] could not read secret 'op://Work/item/field': \"item\" isn't an item in the \"Work\" vault." >&2; exit 1"#,
+            || {},
+        );
+        assert_eq!(calls.len(), 1, "{calls:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_env_file_does_not_cache_failed_op_lookups_as_missing() {
+        for env in ["API_KEY=\n", "API_KEY=op://Work/item/field\n"] {
+            let (_, calls, strict_error) = resolve_op_twice(
+                env,
+                "echo '[ERROR] authorization prompt dismissed, please try again' >&2; exit 1",
+                || {},
+            );
+            assert_eq!(calls.len(), 2, "{env}: {calls:?}");
+            assert!(!strict_error.contains("cache clear"), "{strict_error}");
+        }
     }
 
     #[cfg(unix)]

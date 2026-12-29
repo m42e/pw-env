@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 use crate::backend::{self, ResolutionInteraction, ResolveContext, StoreContext};
+use crate::cache;
 use crate::config::{self, BwConfig, CacheConfig, Config, GpgConfig, OpConfig};
 use crate::env_file::EnvFile;
 use crate::resolve;
@@ -169,6 +170,12 @@ pub fn migrate_with_interaction(
                 eprintln!("  Error storing '{}': {e}", entry.key);
             }
         }
+    }
+
+    // Clearing a value from .env turns the key into a managed entry, which may
+    // have been looked up and cached as missing before it was stored.
+    if let Err(error) = cache::clear_missing_entries() {
+        warn!("Failed to forget cached missing entries: {error}");
     }
 
     Config::remember_reviewed_migration_entries(&env_path, skipped_fingerprints)?;

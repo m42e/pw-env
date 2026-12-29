@@ -209,7 +209,8 @@ pw-env cache clear
 ```
 
 Clear persisted Bitwarden folder and sync metadata, remove the resolved-secret cache index under the pw-env state
-directory, and best-effort delete the corresponding OS-keyring cache entries.
+directory, and best-effort delete the corresponding OS-keyring cache entries. This also forgets entries that were
+remembered as nonexistent, so run it after adding a missing entry directly in your password manager.
 
 If the OS keyring is unavailable at clear time, pw-env still removes the local index so future resolutions miss the
 cache and fetch directly from the configured backend.
