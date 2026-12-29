@@ -2811,44 +2811,55 @@ mod windows_mutation_tests {
                 "unprotected",
                 windows_sys::core::w!("D:(A;;FA;;;OW)"),
                 UNPROTECTED_DACL_INFO,
+                "GPG staging object DACL is not protected from inheritance",
             ),
             (
                 "multiple-aces",
                 windows_sys::core::w!("D:P(A;;FA;;;OW)(A;;FR;;;SY)"),
                 PROTECTED_DACL_INFO,
+                "GPG staging object DACL is not owner-only",
             ),
             (
                 "deny-ace",
                 windows_sys::core::w!("D:P(D;;FA;;;OW)"),
                 PROTECTED_DACL_INFO,
+                "GPG staging object DACL grants unexpected access",
             ),
             (
                 "unexpected-rights",
                 windows_sys::core::w!("D:P(A;;FR;;;OW)"),
                 PROTECTED_DACL_INFO,
+                "GPG staging object DACL grants unexpected rights",
             ),
             (
                 "unexpected-owner",
                 windows_sys::core::w!("D:P(A;;FA;;;SY)"),
                 PROTECTED_DACL_INFO,
+                "GPG staging object DACL does not limit access to its owner",
             ),
             (
                 "null-dacl",
                 windows_sys::core::w!("D:NO_ACCESS_CONTROL"),
                 PROTECTED_DACL_INFO,
+                "GPG staging object has no DACL",
             ),
         ];
 
-        for (name, sddl, security_information) in cases {
+        // Compare the reasons: a later check can reject a DACL that slipped through
+        // the check it is meant for.
+        let mut unexpected = Vec::new();
+        for (name, sddl, security_information, reason) in cases {
             let stage_name = format!("stage-{name}");
             let stage = create_private_staging_dir(&parent, Path::new(&stage_name), 0).unwrap();
             let file = create_private_staging_file(&stage).unwrap();
             set_dacl_from_sddl(&file, sddl, security_information).unwrap();
-            assert!(
-                verify_private_windows_dacl(file.as_raw_handle(), 0).is_err(),
-                "DACL case {name} should be rejected"
-            );
+            let result = verify_private_windows_dacl(file.as_raw_handle(), 0)
+                .map_err(|error| error.to_string());
+            if result != Err(reason.to_string()) {
+                unexpected.push((name, result));
+            }
         }
+        assert!(unexpected.is_empty(), "unexpected results: {unexpected:?}");
     }
 
     #[test]

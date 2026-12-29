@@ -994,6 +994,27 @@ mod tests {
         }
 
         #[test]
+        fn windows_mutation_tests_explicit_dacl_rejects_a_missing_entry() {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join(".env");
+            let contents = b"KEY=value\n";
+            fs::write(&path, contents).unwrap();
+            let file = open_regular_file_nofollow(&path).unwrap();
+            let mut protection = FileProtectionSnapshot::capture(&file, contents).unwrap();
+
+            // An ACL header (revision 2, 8 bytes long) that claims one entry but
+            // ends right after itself. The second word is only spare room.
+            let header = u64::from_le_bytes([2, 0, 8, 0, 1, 0, 0, 0]);
+            protection.dacl = vec![header, 0];
+            protection.dacl_len = 8;
+
+            let error = protection
+                .explicit_dacl()
+                .expect_err("an ACL without its entry must be rejected");
+            assert!(format!("{error:#}").contains("Failed to inspect"));
+        }
+
+        #[test]
         fn windows_mutation_tests_reparse_points_are_not_opened_as_regular_files() {
             use std::os::windows::fs::symlink_file;
 
